@@ -6,10 +6,35 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/ws", "/v1/health"]
+    "run_worker_first": [
+      "/ws",
+      "/v1/health"
+    ]
   },
   "durable_objects": {
-    "bindings": [{ "name": "ROOMS", "class_name": "BoardRoom" }]
+    "bindings": [
+      {
+        "name": "ROOMS",
+        "class_name": "BoardRoom"
+      },
+      {
+        "name": "SHARDS",
+        "class_name": "ConnectionShard"
+      }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BoardRoom"] }]
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "BoardRoom"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "ConnectionShard"
+      ]
+    }
+  ]
 }
