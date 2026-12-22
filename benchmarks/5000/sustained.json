@@ -1,5 +1,5 @@
 {
-  "passed": true,
+  "passed": false,
   "config": {
     "url": "ws://127.0.0.1:8799/ws",
     "mode": "standard",
@@ -18,13 +18,13 @@
     "clearRatio": 0.25,
     "verifyScope": "full",
     "seed": 1337,
-    "runId": "24f43f20"
+    "runId": "4f46933d"
   },
   "timingMs": {
-    "ramp": 10004,
-    "load": 60006,
-    "verify": 140,
-    "total": 76473
+    "ramp": 10007,
+    "load": 60009,
+    "verify": 87,
+    "total": 74556
   },
   "metrics": {
     "openAtStart": 5000,
@@ -33,28 +33,28 @@
     "openAtEndOfLoad": 5000,
     "openAtEndOfSettle": 5000,
     "readyBeforeStart": 5000,
-    "writesSubmitted": 24000,
+    "writesSubmitted": 23982,
     "targetWrites": 24000,
-    "totalEditsSubmitted": 24000,
-    "clearEditsSubmitted": 6033,
-    "acksDelivered": 24000,
+    "totalEditsSubmitted": 23982,
+    "clearEditsSubmitted": 6030,
+    "acksDelivered": 23982,
     "missingAcks": 0,
     "uniqueWritersSubmitted": 200,
     "uniqueWritersAcked": 200,
-    "backpressureDrops": 0,
+    "backpressureDrops": 18,
     "sendErrors": 0,
-    "framesReceived": 1360000,
-    "batchesReceived": 1355000,
-    "editsApplied": 119885000,
-    "highestSeq": 34000,
+    "framesReceived": 1170000,
+    "batchesReceived": 1165000,
+    "editsApplied": 119815000,
+    "highestSeq": 56024,
     "ackLatency": {
-      "count": 24000,
-      "minMs": 116.55,
-      "avgMs": 506.99,
-      "p50Ms": 437,
-      "p95Ms": 1010,
-      "p99Ms": 1760,
-      "maxMs": 2328.53
+      "count": 23982,
+      "minMs": 107.57,
+      "avgMs": 584.78,
+      "p50Ms": 521,
+      "p95Ms": 1170,
+      "p99Ms": 1700,
+      "maxMs": 2500.94
     }
   },
   "checks": [
@@ -75,13 +75,13 @@
     },
     {
       "name": "all_writes_submitted",
-      "ok": true,
-      "detail": "submitted=24000/24000, uniqueWriters=200/200, backpressureDrops=0, sendErrors=0"
+      "ok": false,
+      "detail": "submitted=23982/24000, uniqueWriters=200/200, backpressureDrops=18, sendErrors=0"
     },
     {
       "name": "all_acks_delivered",
       "ok": true,
-      "detail": "acked=24000/24000, missing=0, uniqueWritersAcked=200/200"
+      "detail": "acked=23982/23982, missing=0, uniqueWritersAcked=200/200"
     },
     {
       "name": "zero_sequence_gaps",
@@ -101,12 +101,12 @@
     {
       "name": "fresh_snapshot_fetch",
       "ok": true,
-      "detail": "spans=123/123, verifySeq=34000, seqDrift=0, errors=0"
+      "detail": "spans=123/123, verifySeq=56024, seqDrift=0, errors=0"
     },
     {
       "name": "seq_and_global_count_convergence",
       "ok": true,
-      "detail": "highestSeq=34000, verifySeq=34000, verifyCount=4402, fullBoardNonZero=4402, liveCountMismatches=0"
+      "detail": "highestSeq=56024, verifySeq=56024, verifyCount=4390, fullBoardNonZero=4390, liveCountMismatches=0"
     },
     {
       "name": "live_vs_snapshot_consistency",
@@ -116,7 +116,7 @@
     {
       "name": "deterministic_final_state",
       "ok": true,
-      "detail": "cellMismatches=0, expectedCount=null, verifyCount=4402, ambiguousCells=38"
+      "detail": "cellMismatches=0, expectedCount=null, verifyCount=4390, ambiguousCells=70"
     }
   ],
   "diagnostics": {

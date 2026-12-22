@@ -138,6 +138,7 @@ Verification & Timeouts:
 Reproducibility & Output:
   --seed <n>                 PRNG seed (default: 1337)
   --run-id <str>             Unique token prefix, 4..24 chars [A-Za-z0-9_-] (default: random 8-hex)
+  --reuse-json               Reuse decoded identical public frames within this generator
   --json                     Print JSON summary only
   --help, -h                 Show this help message
 
@@ -229,6 +230,10 @@ function parseArgs(argv) {
     if (arg === '--help' || arg === '-h') {
       cfg.help = true;
       return cfg;
+    }
+    if (arg === '--reuse-json') {
+      cfg.reuseJson = true;
+      continue;
     }
     if (arg === '--json') {
       cfg.json = true;
@@ -894,6 +899,23 @@ async function runLoadTest(cfg) {
     let inFlightHandshakes = 0;
     let rampTimer = null;
 
+    // A single generator can spend most of its time decoding exactly the same
+    // broadcast thousands of times. Keep the original path as the default.
+    // Compare full strings, never share receipts, and still check each frame
+    // against each independent socket's cursor, window and cell buffer.
+    const decoded = new Map();
+    const decode = data => {
+      const text = data.toString('utf8');
+      if (!cfg.reuseJson || text.length > 16384) return JSON.parse(text);
+      const cached = decoded.get(text);
+      if (cached) return cached;
+      const msg = JSON.parse(text);
+      if (msg.type === 'batch' && Array.isArray(msg.acks) && !msg.acks.length) {
+        if (decoded.size >= 64) decoded.clear();
+        decoded.set(text, msg);
+      }
+      return msg;
+    };
     const launchClient = (idx) => {
       const client = clients[idx];
       const url = buildWindowUrl(cfg.parsedUrl, client.start, client.end);
@@ -928,7 +950,7 @@ async function runLoadTest(cfg) {
         }
         let msg;
         try {
-          msg = JSON.parse(data.toString('utf8'));
+          msg = decode(data);
         } catch {
           protocolErrors.push({ clientId: client.id, kind: 'invalid_json', phase });
           return;
@@ -1067,12 +1089,14 @@ async function runLoadTest(cfg) {
           if (msg.acks !== undefined) {
             if (!Array.isArray(msg.acks)) {
               protocolErrors.push({ clientId: client.id, kind: 'invalid_batch_acks', seq: msg.seq });
-            } else if (client.pending !== null && client.pending.size > 0 && msg.acks.length > 0) {
+            } else if (msg.acks.length > 0) {
               for (let i = 0; i < msg.acks.length; i++) {
                 const tok = msg.acks[i];
-                const entry = client.pending.get(tok);
+                const entry = client.pending?.get(tok);
                 if (entry !== undefined) {
                   handleAck(client, tok, entry, msg.seq);
+                } else {
+                  protocolErrors.push({ clientId: client.id, kind: 'unexpected_ack', seq: msg.seq });
                 }
               }
             }
@@ -1787,6 +1811,8 @@ function buildFinalReport(data) {
       windowSize: cfg.windowSize,
       hotStart: cfg.windows === 'hot' ? cfg.hotStart : null,
       uniqueWindows: data.uniqueWindowsCount,
+      reuseJson: Boolean(cfg.reuseJson),
+      maxInFlight: cfg.maxInFlight,
       rampMs: cfg.rampMs,
       maxConnecting: cfg.maxConnecting,
       durationMs: cfg.durationMs,

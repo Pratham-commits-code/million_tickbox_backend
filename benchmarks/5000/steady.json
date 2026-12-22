@@ -1,0 +1,139 @@
+{
+  "passed": true,
+  "config": {
+    "url": "ws://127.0.0.1:8799/ws",
+    "mode": "standard",
+    "clients": 5000,
+    "writers": 100,
+    "windows": "distributed",
+    "windowSize": 1024,
+    "hotStart": null,
+    "uniqueWindows": 977,
+    "reuseJson": false,
+    "maxInFlight": 4,
+    "rampMs": 10000,
+    "maxConnecting": 128,
+    "durationMs": 30000,
+    "intervalMs": 1000,
+    "writesPerWriter": null,
+    "editsPerWrite": 1,
+    "clearRatio": 0.25,
+    "verifyScope": "full",
+    "seed": 1337,
+    "runId": "3b257751"
+  },
+  "timingMs": {
+    "ramp": 10001,
+    "load": 30009,
+    "verify": 98,
+    "total": 43131
+  },
+  "metrics": {
+    "openAtStart": 5000,
+    "minOpenDuringLoad": 5000,
+    "maxOpenDuringLoad": 5000,
+    "openAtEndOfLoad": 5000,
+    "openAtEndOfSettle": 5000,
+    "readyBeforeStart": 5000,
+    "writesSubmitted": 3000,
+    "targetWrites": 3000,
+    "totalEditsSubmitted": 3000,
+    "clearEditsSubmitted": 806,
+    "acksDelivered": 3000,
+    "missingAcks": 0,
+    "uniqueWritersSubmitted": 100,
+    "uniqueWritersAcked": 100,
+    "backpressureDrops": 0,
+    "sendErrors": 0,
+    "framesReceived": 600000,
+    "batchesReceived": 595000,
+    "editsApplied": 15390,
+    "highestSeq": 82259,
+    "ackLatency": {
+      "count": 3000,
+      "minMs": 99.1,
+      "avgMs": 385.57,
+      "p50Ms": 375,
+      "p95Ms": 623,
+      "p99Ms": 735,
+      "maxMs": 1002.52
+    }
+  },
+  "checks": [
+    {
+      "name": "all_ready_before_start",
+      "ok": true,
+      "detail": "ready=5000/5000, outcome=ready, connectErrors=0"
+    },
+    {
+      "name": "simultaneous_sockets",
+      "ok": true,
+      "detail": "start=5000, minDuringLoad=5000, endOfSettle=5000, target=5000"
+    },
+    {
+      "name": "zero_disconnects",
+      "ok": true,
+      "detail": "unexpectedDisconnects=0"
+    },
+    {
+      "name": "all_writes_submitted",
+      "ok": true,
+      "detail": "submitted=3000/3000, uniqueWriters=100/100, backpressureDrops=0, sendErrors=0"
+    },
+    {
+      "name": "all_acks_delivered",
+      "ok": true,
+      "detail": "acked=3000/3000, missing=0, uniqueWritersAcked=100/100"
+    },
+    {
+      "name": "zero_sequence_gaps",
+      "ok": true,
+      "detail": "gaps=0"
+    },
+    {
+      "name": "zero_out_of_window_edits",
+      "ok": true,
+      "detail": "outOfWindowEdits=0"
+    },
+    {
+      "name": "zero_protocol_errors",
+      "ok": true,
+      "detail": "protocolErrors=0"
+    },
+    {
+      "name": "fresh_snapshot_fetch",
+      "ok": true,
+      "detail": "spans=123/123, verifySeq=82259, seqDrift=0, errors=0"
+    },
+    {
+      "name": "seq_and_global_count_convergence",
+      "ok": true,
+      "detail": "highestSeq=82259, verifySeq=82259, verifyCount=6486, fullBoardNonZero=6486, liveCountMismatches=0"
+    },
+    {
+      "name": "live_vs_snapshot_consistency",
+      "ok": true,
+      "detail": "cellMismatches=0, laggingWindowClients=0"
+    },
+    {
+      "name": "deterministic_final_state",
+      "ok": true,
+      "detail": "cellMismatches=0, expectedCount=6486, verifyCount=6486, ambiguousCells=0"
+    }
+  ],
+  "diagnostics": {
+    "emfileHint": null,
+    "connectErrors": [],
+    "unexpectedDisconnects": [],
+    "sequenceGaps": [],
+    "outOfWindowEdits": [],
+    "protocolErrors": [],
+    "initialSnapshotDrifts": [],
+    "missingAckSamples": [],
+    "verifierErrors": [],
+    "liveCountMismatches": [],
+    "laggingWindowClients": [],
+    "liveVsSnapshotMismatches": [],
+    "deterministicStateMismatches": []
+  }
+}

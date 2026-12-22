@@ -1,12 +1,12 @@
 {
   "ready": 5000,
-  "sendMs": 58,
+  "sendMs": 85,
   "closed": 0,
   "errors": 0,
   "acks": 5000,
   "delivered": 5000,
-  "p50": 590,
-  "p95": 649,
-  "p99": 662,
-  "allConvergedMs": 681
+  "p50": 954,
+  "p95": 1087,
+  "p99": 1104,
+  "allConvergedMs": 1243
 }
