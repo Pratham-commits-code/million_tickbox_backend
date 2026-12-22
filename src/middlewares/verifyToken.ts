@@ -1,6 +1,6 @@
 // middleware/verifyToken.ts
 import type { Request, Response, NextFunction } from 'express';
-import * as admin from 'firebase-admin';
+import { getAuth } from 'firebase-admin/auth';
 import { StatusCodes } from 'http-status-codes';
 
 export const verifyToken = async (req: Request & { user?: any }, res: Response, next: NextFunction) => {
@@ -11,7 +11,7 @@ export const verifyToken = async (req: Request & { user?: any }, res: Response, 
     }
 
     try {
-        const decodedToken = await admin.auth().verifyIdToken(token);
+        const decodedToken = await getAuth().verifyIdToken(token);
         req.user = decodedToken;
         next();
     } catch (error) {

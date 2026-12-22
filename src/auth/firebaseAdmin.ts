@@ -1,9 +1,9 @@
 // firebaseAdmin.ts
-import * as admin from 'firebase-admin';
+import { cert, initializeApp } from 'firebase-admin/app';
 
 export const initializeFirebase = () => {
-    admin.initializeApp({
-        credential: admin.credential.cert({
+    initializeApp({
+        credential: cert({
             projectId: process.env.FIREBASE_PROJECT_ID,
             clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
             privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),

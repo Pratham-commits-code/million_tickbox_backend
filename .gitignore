@@ -1,2 +1,9 @@
 node_modules
 dist
+*.sqlite*
+.env
+
+*.tsbuildinfo
+.wrangler/
+.dev.vars
+public/
