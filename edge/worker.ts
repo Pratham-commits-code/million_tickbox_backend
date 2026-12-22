@@ -52,6 +52,13 @@ export class BoardRoom extends DurableObject<Env> {
         return new Response(null,{status:101,webSocket:client});
     }
 
+    webSocketClose(ws: WebSocket, code: number, reason: string) {
+        if (ws.readyState !== WebSocket.CLOSED) {
+            const reserved = code === 1005 || code === 1006 || code === 1015;
+            ws.close(reserved ? 1000 : code, reason);
+        }
+    }
+
     webSocketMessage(ws: WebSocket, text: string | ArrayBuffer) {
         if (typeof text !== 'string' || text.length > 8192) return ws.close(1008,'Invalid frame');
         const batch = parseBatch(text);

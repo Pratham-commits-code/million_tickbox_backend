@@ -86,6 +86,9 @@ test('peers share one total order, retries, reconnects and independent backgroun
     assert.equal((await c.next()).seq,c.snapshot.seq+1);
     const background = await peer('?room=backdrop');
     assert.equal(new Map(background.snapshot.edits).get(0),0);
+    const graceful = once(c.ws,'close');
+    c.ws.close(1000,'leaving');
+    assert.equal((await graceful)[0],1000);
     const closed = once(b.ws,'close');
     b.send(edit(1000000,3));
     assert.equal((await closed)[0],1008);
