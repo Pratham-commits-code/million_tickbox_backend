@@ -51,7 +51,7 @@ export default {async fetch(req,env) {
 }};
 `;
 
-test('workerd migrates v1, replays journal and resyncs before a late ACK', {timeout:30000}, async t => {
+test('workerd loads stored pages, replays journal and resyncs before a late ACK', {timeout:30000}, async t => {
     const dir = mkdtempSync(join(tmpdir(),'tick-workerd-'));
     let mf;
     t.after(async () => {

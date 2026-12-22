@@ -1,18 +1,15 @@
-import { Batch, Edit, validateBatch, Room, SIZE, snapshotFrame } from './protocol';
+import { Batch, Edit, validateBatch, Room, SIZE } from './protocol';
 
 export const FLUSH_MS = 70;
 export const MAX_REQUESTS = 8192;
 export const MAX_EDITS = 65536;
 export interface View { start: number; end: number }
 export type Submission<T> = Batch & { sender: T };
-export type Receipt = { token: string; seq: number; duplicate: boolean };
 export interface Update {
     from: number;
     seq: number;
     count: number;
     edits: Edit[];
-    // Only shards serving legacy clients need the original individual deltas.
-    deltas?: Batch[];
 }
 
 export function view(start: number, end: number): View {
@@ -22,7 +19,7 @@ export function view(start: number, end: number): View {
 
 export function initialView(url: URL): View | undefined {
     const params = url.searchParams;
-    if (params.get('v') !== '2') return;
+    if (params.has('v') && params.get('v') !== '2') return;
     const start = Number(params.get('start'));
     const left = Number.isInteger(start) ? start : 0;
     const end = Number(params.get('end') ?? left + 1024);
@@ -34,7 +31,6 @@ export class Replica {
     readonly inks = new Uint8Array(SIZE);
     seq = 0;
     count = 0;
-    private cached?: string | Uint8Array;
     constructor(readonly room: Room) {}
 
     apply(seq: number, edits: Edit[]) {
@@ -44,7 +40,6 @@ export class Replica {
             this.inks[id] = !ink && this.room === 'backdrop' ? 6 : ink;
         }
         this.seq = seq;
-        this.cached = undefined;
     }
 
     // Internal shard snapshot. Never sent to a viewport subscriber.
@@ -63,27 +58,20 @@ export class Replica {
         this.seq = header.getFloat64(0);
         this.count = header.getFloat64(8);
         this.inks.set(new Uint8Array(buffer, 16));
-        this.cached = undefined;
     }
 
-    snapshot(range?: View) {
-        if (!range && this.cached) return this.cached;
-        const { start, end } = range ?? { start: 0, end: SIZE };
-        if (!range && this.room === 'board' && this.count > 16384) {
-            return this.cached = snapshotFrame(this.room, this.seq, this.inks);
-        }
+    snapshot({ start, end }: View) {
         const edits: Edit[] = [];
         for (let id = start; id < end; id++) {
             const ink = this.inks[id];
             if (ink) edits.push([id, ink === 6 ? 0 : ink]);
         }
-        if (range) return JSON.stringify({type:'snapshot', seq:this.seq, count:this.count, start, end, edits});
-        return this.cached = JSON.stringify({type:'snapshot', seq:this.seq, edits});
+        return JSON.stringify({type:'snapshot', seq:this.seq, count:this.count, start, end, edits});
     }
 }
 
 export interface Socket {
-    send(frame: string | Uint8Array): void;
+    send(frame: string): void;
     close(code: number, reason: string): void;
     readonly bufferedAmount?: number;
     readonly readyState: number;
@@ -92,9 +80,9 @@ export interface Socket {
 export class Peer {
     private budget = 120;
     private last = Date.now();
-    constructor(readonly socket: Socket, public range?: View) {}
+    constructor(readonly socket: Socket, public range: View) {}
 
-    send(frame: string | Uint8Array) {
+    send(frame: string) {
         if (this.socket.readyState !== 1) return;
         try {
             if ((this.socket.bufferedAmount ?? 0) > 2_000_000) this.socket.close(1013, 'Slow consumer');
@@ -117,7 +105,7 @@ export class Peer {
         this.budget--;
         let data;
         try { data = JSON.parse(text); } catch { /* rejected below */ }
-        if (this.range && data?.type === 'subscribe') {
+        if (data?.type === 'subscribe') {
             if (Number.isInteger(data.start) && Number.isInteger(data.end)) {
                 this.range = view(data.start, data.end);
                 this.send(board.snapshot(this.range));
@@ -140,23 +128,24 @@ function lowerBound(edits: Edit[], id: number) {
     return lo;
 }
 
+// A successful flush confirms every submitted token, including retries.
+export function acknowledgements<T>(requests: Submission<T>[]) {
+    const acks = new Map<T,string[]>();
+    for (const {sender,token} of requests) {
+        if (!acks.has(sender)) acks.set(sender,[]);
+        acks.get(sender)!.push(token);
+    }
+    return acks;
+}
+
 // Sorted once per commit. Peers sharing a slice (including empty slices) reuse
 // the encoded frame, and no peer scans unrelated changes.
-export function broadcast<T>(peers: Map<T, Peer>, update: Update, receipts: Map<T, Receipt[]>) {
-    const {from, seq, count, edits, deltas} = update;
+export function broadcast<T>(peers: Map<T, Peer>, update: Update, acks: Map<T, string[]>) {
+    const {from, seq, count, edits} = update;
     const prefix = '{"type":"batch","from":' + from + ',"seq":' + seq + ',"count":' + count + ',"edits":';
     const slices = new Map<string, string>();
-    let legacy: string[] | undefined;
     for (const [id, peer] of peers) {
-        const own = receipts.get(id);
-        if (!peer.range) {
-            legacy ??= deltas?.map(({token,edits},i) =>
-                JSON.stringify({type:'delta',seq:from + i + 1,token,edits})) ?? [];
-            for (const frame of legacy) peer.send(frame);
-            for (const r of own ?? []) if (r.duplicate)
-                peer.send(JSON.stringify({type:'ack',seq:r.seq,token:r.token}));
-            continue;
-        }
+        const own = acks.get(id);
         if (from === seq && !own) continue;
         const lo = lowerBound(edits, peer.range.start);
         const hi = lowerBound(edits, peer.range.end);
@@ -166,6 +155,6 @@ export function broadcast<T>(peers: Map<T, Peer>, update: Update, receipts: Map<
             body = prefix + JSON.stringify(edits.slice(lo, hi)) + ',"acks":';
             slices.set(key, body);
         }
-        peer.send(body + (own ? JSON.stringify(own.map(r => r.token)) : '[]') + '}');
+        peer.send(body + (own ? JSON.stringify(own) : '[]') + '}');
     }
 }

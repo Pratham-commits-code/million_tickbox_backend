@@ -2,7 +2,7 @@ import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Board, openStore } from './board';
 import { Room } from './protocol';
-import { broadcast, FLUSH_MS, initialView, MAX_EDITS, MAX_REQUESTS, Peer, Submission } from './realtime';
+import { acknowledgements, broadcast, FLUSH_MS, initialView, MAX_EDITS, MAX_REQUESTS, Peer, Submission } from './realtime';
 
 class LocalRoom {
     readonly peers = new Map<WebSocket, Peer>();
@@ -27,8 +27,8 @@ class LocalRoom {
         this.queue = [];
         this.edits = 0;
         try {
-            const {update, receipts} = this.board.prepare(requests)();
-            broadcast(this.peers, update, receipts);
+            const update = this.board.prepare(requests)();
+            broadcast(this.peers, update, acknowledgements(requests));
         } catch (err) {
             console.error('SQLite flush failed',err);
             for (const ws of this.peers.keys()) ws.close(1011,'Storage unavailable');
@@ -50,8 +50,10 @@ export function setupWebSocketRoute(server: Server, path: string) {
         catch { socket.destroy(); return; }
         const room = rooms.get((url.searchParams.get('room') ?? 'board') as Room);
         if (url.pathname !== '/ws' || !room) return socket.destroy();
+        const range = initialView(url);
+        if (!range) return socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
         wss.handleUpgrade(req, socket, head, ws => {
-            const peer = new Peer(ws, initialView(url));
+            const peer = new Peer(ws, range);
             room.peers.set(ws, peer);
             ws.on('error', () => ws.terminate());
             ws.on('close', () => { room.peers.delete(ws); waiting.delete(ws); });

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { Journal } from './journal';
-import { Batch, Room } from './protocol';
+import { Room } from './protocol';
 
 // A single SQLite owner serializes durable commits and broadcasts. Acquiring the
 // exclusive lock at startup prevents two independent hubs silently diverging.
@@ -28,7 +28,7 @@ export function openStore(path: string) {
 
 export class Board extends Journal {
     constructor(db: DatabaseSync, room: Room) {
-        const lookup = db.prepare('SELECT token,seq FROM receipts WHERE room=? AND token IN (SELECT value FROM json_each(?))');
+        const lookup = db.prepare('SELECT token FROM receipts WHERE room=? AND token IN (SELECT value FROM json_each(?))');
         const append = db.prepare('INSERT INTO journal VALUES(?,?,?,?)');
         const insert = db.prepare('INSERT OR REPLACE INTO cells VALUES(?,?,?)');
         const erase = db.prepare('DELETE FROM cells WHERE room=? AND id=?');
@@ -39,7 +39,7 @@ export class Board extends Journal {
             SELECT b.room, t.value, b.base + t.key + 1 FROM batches b, json_each(b.tokens) t`);
         const prune = db.prepare('DELETE FROM journal WHERE room=?');
         super(room, {
-            lookup: tokens => lookup.all(room,JSON.stringify(tokens)) as {token:string;seq:number}[],
+            lookup: tokens => lookup.all(room,JSON.stringify(tokens)) as {token:string}[],
             append: row => append.run(room, row.seq, row.tokens, row.edits),
             checkpoint(board, dirty) {
                 db.exec('BEGIN IMMEDIATE');
@@ -65,11 +65,5 @@ export class Board extends Journal {
         }
         for (const row of db.prepare('SELECT * FROM journal WHERE room=? ORDER BY seq').iterate(room))
             this.recover({seq:Number(row.seq),tokens:String(row.tokens),edits:String(row.edits)});
-    }
-
-    commit(batch: Batch) {
-        const {receipts} = this.prepare([{...batch, sender:0}])();
-        const {token, seq, duplicate} = receipts.get(0)[0];
-        return duplicate ? {type:'ack', seq, token} : {type:'delta', seq, ...batch};
     }
 }

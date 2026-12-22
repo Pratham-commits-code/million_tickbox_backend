@@ -2,8 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import { Journal, type JournalRow } from '../src/journal';
 import { type Batch, type Room } from '../src/protocol';
 import {
-    broadcast, FLUSH_MS, initialView, MAX_EDITS, MAX_REQUESTS, Peer, Replica,
-    type Receipt, type Submission, type Update,
+    acknowledgements, broadcast, FLUSH_MS, initialView, MAX_EDITS, MAX_REQUESTS, Peer, Replica,
+    type Submission, type Update,
 } from '../src/realtime';
 
 interface Env {
@@ -21,9 +21,8 @@ export default {
         if (room !== 'board' && room !== 'backdrop') return new Response(null,{status:404});
         if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
             return new Response('WebSocket required',{status:426});
-        const version = initialView(url) ? 'v2' : 'v1';
         const shard = Math.floor(Math.random() * 16);
-        return env.SHARDS.getByName(`${room}/${version}/${shard}`).fetch(request);
+        return env.SHARDS.getByName(`${room}/v2/${shard}`).fetch(request);
     },
 };
 
@@ -33,8 +32,8 @@ function loadBoard(storage: DurableObjectStorage, room: Room) {
     sql.exec('CREATE TABLE IF NOT EXISTS pages(id INTEGER PRIMARY KEY, inks BLOB NOT NULL)');
     sql.exec('CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY, tokens TEXT NOT NULL, edits TEXT NOT NULL)');
     const board = new Journal(room,{
-        lookup: tokens => sql.exec<{token:string;seq:number}>(
-            'SELECT token,seq FROM receipts WHERE token IN (SELECT value FROM json_each(?))', JSON.stringify(tokens)),
+        lookup: tokens => sql.exec<{token:string}>(
+            'SELECT token FROM receipts WHERE token IN (SELECT value FROM json_each(?))', JSON.stringify(tokens)),
         append: row => sql.exec('INSERT INTO journal VALUES(?,?,?)',row.seq,row.tokens,row.edits),
         checkpoint(state, dirty) {
             storage.transactionSync(() => {
@@ -66,10 +65,9 @@ function loadBoard(storage: DurableObjectStorage, room: Room) {
     return board;
 }
 
-interface Packet extends Update { receipts: Receipt[] }
 interface RequestGroup {
     shard: string;
-    resolve(packet: Packet): void;
+    resolve(update: Update): void;
     reject(error: Error): void;
 }
 
@@ -78,7 +76,8 @@ interface RequestGroup {
 export class BoardRoom extends DurableObject<Env> {
     private readonly board = loadBoard(this.ctx.storage, this.ctx.id.name as Room);
     private readonly listeners = new Map<string, number>();
-    private queue: Submission<RequestGroup>[] = [];
+    private queue: Batch[] = [];
+    private groups: RequestGroup[] = [];
     private editCount = 0;
     private flushing = false;
 
@@ -88,7 +87,7 @@ export class BoardRoom extends DurableObject<Env> {
         sql.exec('CREATE TABLE IF NOT EXISTS listeners(shard TEXT PRIMARY KEY)');
         for (const {shard} of sql.exec<{shard:string}>('SELECT shard FROM listeners'))
             this.listeners.set(shard,0);
-        // Drain pre-migration v1 sockets so they rejoin through the shard router.
+        // Only shards may hold client sockets after migration.
         for (const socket of ctx.getWebSockets()) socket.close(1012,'Reconnect for snapshot');
     }
 
@@ -99,13 +98,13 @@ export class BoardRoom extends DurableObject<Env> {
         return this.board.encode();
     }
 
-    submit(shard: string, batches: Batch[]): Promise<Packet> {
+    submit(shard: string, batches: Batch[]): Promise<Update> {
         const count = batches.reduce((n,r) => n + r.edits.length,0);
         if (!batches.length || this.queue.length + batches.length > MAX_REQUESTS ||
             this.editCount + count > MAX_EDITS) throw new Error('Room busy, retry');
         return new Promise((resolve,reject) => {
-            const sender = {shard,resolve,reject};
-            for (const batch of batches) this.queue.push({...batch,sender});
+            this.groups.push({shard,resolve,reject});
+            this.queue.push(...batches);
             this.editCount += count;
             this.schedule();
         });
@@ -118,30 +117,30 @@ export class BoardRoom extends DurableObject<Env> {
     }
 
     private async flush() {
+        const groups = this.groups;
+        this.groups = [];
         const requests = this.queue;
         this.queue = [];
         this.editCount = 0;
         try {
             const publish = this.board.prepare(requests);
             await this.ctx.storage.sync();
-            const {update, receipts} = publish();
-            const {deltas, ...compact} = update;
-            const payload = (name: string) => name.includes('/v1/') ? update : compact;
+            const update = publish();
             // The submit response doubles as the push to the writing shard.
             const sent = new Set<string>();
-            for (const [group, own] of receipts) {
-                group.resolve({...payload(group.shard),receipts:own});
+            for (const group of groups) {
+                group.resolve(update);
                 sent.add(group.shard);
             }
             if (update.seq !== update.from) {
                 const pushes = [];
                 for (const [name, generation] of this.listeners) {
-                    if (!sent.has(name)) pushes.push(this.push(name,generation,payload(name)));
+                    if (!sent.has(name)) pushes.push(this.push(name,generation,update));
                 }
                 await Promise.all(pushes);
             }
         } catch (error) {
-            for (const {sender} of requests) sender.reject(new Error('Room unavailable'));
+            for (const group of groups) group.reject(new Error('Room unavailable'));
             console.error('Room flush failed',error);
             this.ctx.abort('Storage failure');
         }
@@ -154,7 +153,7 @@ export class BoardRoom extends DurableObject<Env> {
             try {
                 const active = await this.env.SHARDS.getByName(name).deliver(update);
                 // No disconnect RPC. Prune empty shards lazily, unless a join
-                // raced with this push. At most 32 names can exist per room.
+                // raced with this push. At most 16 names can exist per room.
                 if (!active && this.listeners.get(name) === generation) {
                     this.listeners.delete(name);
                     this.ctx.storage.sql.exec('DELETE FROM listeners WHERE shard=?',name);
@@ -167,7 +166,7 @@ export class BoardRoom extends DurableObject<Env> {
     }
 }
 
-interface Attachment { name: string; range?: Peer['range']; seq: number }
+interface Attachment { name: string; range: Peer['range']; seq: number }
 
 export class ConnectionShard extends DurableObject<Env> {
     private readonly name: string;
@@ -216,9 +215,10 @@ export class ConnectionShard extends DurableObject<Env> {
     }
 
     async fetch(request: Request): Promise<Response> {
+        const range = initialView(new URL(request.url));
+        if (!range) return new Response('Unsupported WebSocket version',{status:400});
         if (!this.board || !this.peers.size) await this.reload();
         const [client,socket] = Object.values(new WebSocketPair());
-        const range = initialView(new URL(request.url));
         const peer = new Peer(socket,range);
         this.ctx.acceptWebSocket(socket);
         this.peers.set(socket,peer);
@@ -255,14 +255,8 @@ export class ConnectionShard extends DurableObject<Env> {
         try {
             const packet = await this.env.ROOMS.getByName(this.room).submit(
                 this.name, requests.map(({token,edits}) => ({token,edits})));
-            const own = new Map<WebSocket,Receipt[]>();
-            for (const [i,r] of packet.receipts.entries()) {
-                const socket = requests[i].sender;
-                if (!own.has(socket)) own.set(socket,[]);
-                own.get(socket)!.push(r);
-            }
             // Workers RPC types widen numeric tuples to number[] in transit.
-            await this.consume(packet as Packet,own);
+            await this.consume(packet as Update,acknowledgements(requests));
         } catch (error) {
             console.error('Shard commit failed',error);
             for (const socket of this.peers.keys()) socket.close(1012,'Reconnect and retry');
@@ -278,13 +272,12 @@ export class ConnectionShard extends DurableObject<Env> {
         return true;
     }
 
-    private async consume(update: Update, own: Map<WebSocket,Receipt[]>) {
+    private async consume(update: Update, own: Map<WebSocket,string[]>) {
         if (update.seq > this.seq && update.from !== this.seq) await this.reload();
         if (update.seq <= this.seq) {
             // A snapshot may already include this commit. Preserve its private
-            // receipts at the current cursor, never repeat deltas or rewind.
+            // ACKs at the current cursor without replaying edits.
             if (!own.size) return;
-            for (const list of own.values()) for (const r of list) r.duplicate = true;
             broadcast(this.peers,{from:this.seq,seq:this.seq,count:this.board!.count,edits:[]},own);
             return;
         }

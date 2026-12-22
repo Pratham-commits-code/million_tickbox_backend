@@ -8,7 +8,7 @@ const { join } = require('node:path');
 const WebSocket = require('ws');
 const { setupWebSocketRoute } = require('../dist/websocket');
 const { openStore, Board } = require('../dist/board');
-const { parseBatch, snapshotFrame } = require('../dist/protocol');
+const { parseBatch } = require('../dist/protocol');
 
 const edit = (id,ink) => ({token:crypto.randomUUID(),edits:[[id,ink]]});
 
@@ -18,17 +18,15 @@ test('reject invalid and oversized edits', () => {
     assert.equal(parseBatch('bad'),null);
 });
 
-test('dense binary snapshot encodes both ends and sequence', () => {
-    const cells = new Map(Array.from({length:17000},(_,i)=>[i,3]));
-    cells.set(999999,5);
-    const packed = snapshotFrame('board',78000,cells);
-    assert.equal(packed.length,500008);
-    assert.equal(new DataView(packed.buffer).getFloat64(0),78000);
-    assert.equal(packed[8],0x33);
-    assert.equal(packed.at(-1),5);
-    const inks = new Uint8Array(1000000);
-    for (const [id,ink] of cells) inks[id] = ink;
-    assert.deepEqual(snapshotFrame('board',78000,inks),packed);
+test('dense boards still produce bounded JSON viewport snapshots', () => {
+    const { Replica, initialView } = require('../dist/realtime');
+    const board = new Replica('board');
+    board.apply(78000,Array.from({length:17000},(_,i)=>[i,3]));
+    const range = initialView(new URL('http://localhost/ws'));
+    const snapshot = JSON.parse(board.snapshot(range));
+    assert.deepEqual([snapshot.start,snapshot.end,snapshot.seq,snapshot.count],[0,1024,78000,17000]);
+    assert.equal(snapshot.edits.length,1024);
+    assert.deepEqual(snapshot.edits.at(-1),[1023,3]);
 });
 
 test('a restart preserves receipts and erases without letting retries overwrite newer edits', t => {
@@ -37,14 +35,14 @@ test('a restart preserves receipts and erases without letting retries overwrite 
     const path = join(dir,'store.sqlite');
     let db = openStore(path);
     const a = new Board(db,'board'), first = edit(10,5);
-    a.commit(first);
-    a.commit(edit(10,0));
-    a.commit(edit(999999,4));
+    a.prepare([first])();
+    a.prepare([edit(10,0),edit(999999,4)])();
     db.close();
     db = openStore(path);
     const b = new Board(db,'board');
-    assert.equal(b.commit(first).type,'ack');
-    assert.deepEqual(JSON.parse(b.snapshot()),{type:'snapshot',seq:3,edits:[[999999,4]]});
+    assert.deepEqual(b.prepare([first])(),{from:3,seq:3,count:1,edits:[]});
+    assert.deepEqual(JSON.parse(b.snapshot({start:0,end:11})).edits,[]);
+    assert.deepEqual(JSON.parse(b.snapshot({start:999999,end:1000000})).edits,[[999999,4]]);
     db.close();
 });
 
@@ -73,20 +71,30 @@ async function connectPeers(t) {
 
 test('peers share one total order, retries, reconnects and independent background overrides', {timeout:12000}, async t => {
     const peer = await connectPeers(t);
-    const [a,b,c] = await Promise.all([peer(),peer(),peer('?room=backdrop')]);
+    await assert.rejects(peer('?v=1'),/Unexpected server response: 400/);
+    const [a,b,c] = await Promise.all([peer(),peer('?v=2'),peer('?room=backdrop')]);
+    assert.deepEqual([a.snapshot.start,a.snapshot.end],[0,1024]);
     const start = a.snapshot.seq;
     assert.deepEqual(a.snapshot,b.snapshot);
-    const first = edit(0,1);
-    a.send(first);
-    for(let i=1;i<40;i++) (i%2?a:b).send(edit(0,i%5+1));
-    let last;
-    for(let i=1;i<=40;i++) {
-        last = await a.next();
-        assert.equal(last.seq,start+i);
-        assert.deepEqual(last,await b.next());
+    const requests = Array.from({length:40},(_,i)=>edit(0,i%5+1));
+    requests.forEach((request,i)=>(i%2 ? b : a).send(request));
+    let cursor = start, last;
+    const sent = [[],[]];
+    while (cursor < start+40) {
+        const [left,right] = await Promise.all([a.next(),b.next()]);
+        assert.equal(left.type,'batch');
+        assert.equal(left.from,cursor);
+        assert.ok(left.seq > cursor);
+        assert.deepEqual({...left,acks:[]},{...right,acks:[]});
+        sent[0].push(...left.acks);
+        sent[1].push(...right.acks);
+        cursor = left.seq;
+        last = left;
     }
-    a.send(first);
-    assert.equal((await a.next()).type,'ack');
+    for (const [index,tokens] of sent.entries())
+        assert.deepEqual(tokens,requests.filter((_,i)=>i%2===index).map(r=>r.token));
+    a.send(requests[0]);
+    assert.deepEqual(await a.next(),{...last,from:cursor,edits:[],acks:[requests[0].token]});
     const reconnected = await peer();
     assert.equal(reconnected.snapshot.seq,start+40);
     assert.equal(new Map(reconnected.snapshot.edits).get(0),last.edits[0][1]);
@@ -102,31 +110,32 @@ test('peers share one total order, retries, reconnects and independent backgroun
     assert.equal((await closed)[0],1008);
 });
 
-test('v2 clamps slices, keeps private pipeline receipts and coexists with v1', {timeout:15000}, async t => {
+test('v2 clamps slices and privately acknowledges pipelined and offscreen edits', {timeout:15000}, async t => {
     const peer = await connectPeers(t);
-    const [a,b,c,legacy] = await Promise.all([
+    const [a,b,c,observer] = await Promise.all([
         peer('?v=2&start=-1&end=999999'),peer('?v=2&start=999999&end=1234567'),
         peer('?room=backdrop&v=2&start=500&end=501'),peer(''),
     ]);
     const {seq,count} = a.snapshot;
     assert.deepEqual([a.snapshot.start,a.snapshot.end],[0,8192]);
     assert.deepEqual([b.snapshot.start,b.snapshot.end],[999999,1000000]);
-    const original = new Map(legacy.snapshot.edits);
+    const original = new Map([...a.snapshot.edits,...b.snapshot.edits]);
     const base = count - Number(original.has(8191)) - Number(original.has(999999));
     const x = edit(8191,1), y = edit(8191,0), z = edit(999999,5);
     for (const batch of [x,y,z]) a.send(batch);
     const shared = {type:'batch',from:seq,seq:seq+3,count:base+1};
     assert.deepEqual(await a.next(),{...shared,edits:[[8191,0]],acks:[x.token,y.token,z.token]});
     assert.deepEqual(await b.next(),{...shared,edits:[[999999,5]],acks:[]});
-    for (const [i,batch] of [x,y,z].entries())
-        assert.deepEqual(await legacy.next(),{type:'delta',seq:seq+i+1,...batch});
+    assert.deepEqual(await observer.next(),{...shared,edits:[],acks:[]});
     b.send(x);
     assert.deepEqual(await b.next(),{...shared,from:seq+3,edits:[],acks:[x.token]});
     a.send({type:'subscribe',start:999999,end:1000000});
     assert.deepEqual(await a.next(),{type:'snapshot',seq:seq+3,count:base+1,
         start:999999,end:1000000,edits:[[999999,5]]});
     const outside = edit(8191,2);
-    legacy.send(outside);
+    observer.send(outside);
+    assert.deepEqual(await observer.next(),
+        {type:'batch',from:seq+3,seq:seq+4,count:base+2,edits:[],acks:[outside.token]});
     for (const p of [a,b]) assert.deepEqual(await p.next(),
         {type:'batch',from:seq+3,seq:seq+4,count:base+2,edits:[],acks:[]});
     const clear = edit(500,0);
@@ -149,31 +158,30 @@ test('journal aggregates tokens, retains old receipts and replays checkpoint plu
     db.prepare('INSERT INTO receipts VALUES(?,?,?)').run('board',old.token,1);
     const board = new Board(db,'board');
     const first = edit(1,3), last = edit(1,0);
-    const publish = board.prepare([old,first,last,first].map(batch=>({...batch,sender:1})));
+    const publish = board.prepare([old,first,last,first]);
     assert.equal(board.seq,1);
     assert.equal(db.prepare('SELECT count(*) n FROM journal').get().n,1);
-    const {receipts,update} = publish();
-    assert.deepEqual(receipts.get(1).map(r=>r.seq),[1,2,3,2]);
+    const update = publish();
+    assert.equal(update.seq,3);
     assert.deepEqual(update.edits,[[1,0]]);
     assert.equal(update.count,0);
     board.checkpoint();
     assert.equal(db.prepare('SELECT count(*) n FROM journal').get().n,0);
     assert.equal(db.prepare('SELECT count(*) n FROM receipts').get().n,3);
     const tail = edit(999999,4);
-    board.commit(tail);
+    board.prepare([tail])();
     const bg = new Board(db,'backdrop');
-    bg.commit(edit(2,0));
+    bg.prepare([edit(2,0)])();
     bg.checkpoint();
     db.close();
     db = openStore(path);
     t.after(()=>db.close());
     const recovered = new Board(db,'board');
-    for (const [i,r] of [old,first,last,tail].entries())
-        assert.deepEqual(recovered.commit(r),{type:'ack',seq:i+1,token:r.token});
-    assert.deepEqual(JSON.parse(recovered.snapshot()),{type:'snapshot',seq:4,edits:[[999999,4]]});
-    assert.deepEqual(JSON.parse(new Board(db,'backdrop').snapshot()).edits,[[2,0]]);
+    assert.deepEqual(recovered.prepare([old,first,last,tail])(),{from:4,seq:4,count:1,edits:[]});
+    assert.deepEqual(JSON.parse(recovered.snapshot({start:999999,end:1000000})).edits,[[999999,4]]);
+    assert.deepEqual(JSON.parse(new Board(db,'backdrop').snapshot({start:0,end:3})).edits,[[2,0]]);
     db.exec('DROP TABLE journal');
-    assert.throws(()=>recovered.commit(edit(1,1)));
+    assert.throws(()=>recovered.prepare([edit(1,1)])());
     assert.equal(recovered.seq,4);
     assert.equal(recovered.count,1);
 });
@@ -185,14 +193,14 @@ test('worst-case journal row is bounded and auto-checkpoints on the next flush',
     const board = new Board(db,'board');
     const perRequest = MAX_EDITS / MAX_REQUESTS;
     const requests = Array.from({length:MAX_REQUESTS},(_,i)=>({
-        sender:0, token:String(i).padStart(80,'a'),
+        token:String(i).padStart(80,'a'),
         edits:Array.from({length:perRequest},(_,j)=>[999999-i*perRequest-j,5]),
     }));
     board.prepare(requests)();
     const row = db.prepare('SELECT length(tokens)+length(edits) AS bytes FROM journal').get();
     assert.equal(row.bytes,1400834);
     assert.equal(board.count,MAX_EDITS);
-    assert.equal(board.commit(requests.at(-1)).seq,MAX_REQUESTS);
+    assert.equal(board.prepare([requests.at(-1)])().seq,MAX_REQUESTS);
     assert.equal(db.prepare('SELECT count(*) n FROM journal').get().n,0);
     assert.equal(db.prepare('SELECT count(*) n FROM receipts').get().n,MAX_REQUESTS);
 });

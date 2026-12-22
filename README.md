@@ -1,6 +1,6 @@
 # Million Tickbox server
 
-Both servers support the full-board WebSocket protocol and version 2 viewport subscriptions. The game and portfolio backdrop are independent rooms. Nest and the Worker use separate databases, so clients sharing a board must connect to the same server.
+Both servers use version 2 viewport subscriptions for every WebSocket connection. The game and portfolio backdrop are independent rooms. Nest and the Worker use separate databases, so clients sharing a board must connect to the same server.
 
 ## Local development and tests
 
@@ -38,7 +38,7 @@ TEST_LOCAL_WS=ws://127.0.0.1:8793/ws node --test test/board.test.cjs
 
 ## Protocol
 
-Use `/ws?v=2&start=0&end=1024` for the game. Add `&room=backdrop` for portfolio overrides. Bounds are zero-based, start inclusive and end exclusive. They clamp to 0–1,000,000 with at most 8,192 cells. Reversed ranges are empty. A connection starts with a snapshot. Send a subscribe frame to replace the viewport and receive a new snapshot at the current revision.
+Use `/ws?v=2&start=0&end=1024` for the game. Bare `/ws` uses those same defaults. Explicit versions other than 2 receive HTTP 400. Add `&room=backdrop` for portfolio overrides. Bounds are zero-based, start inclusive and end exclusive. They clamp to 0–1,000,000 with at most 8,192 cells. Reversed ranges are empty. A connection starts with a snapshot. Send a subscribe frame to replace the viewport and receive a new snapshot at the current revision.
 
 ```json
 {"type":"snapshot","seq":0,"count":0,"start":0,"end":1024,"edits":[]}
@@ -52,26 +52,15 @@ Clients can pipeline requests. Tokens use 16–80 ASCII letters, digits, undersc
 
 Each batch covers revisions after `from` through `seq`. It contains the final value of each changed visible cell, including zero, and can have no visible edits. Only the submitting socket gets its committed tokens, including offscreen edits and retries. A duplicate-only ACK can have `from === seq`. Apply a batch only when `from` equals the last sequence. Replace the viewport and cursor on every snapshot. On a gap request another snapshot. On disconnect reconnect and retry unacknowledged tokens unchanged.
 
-### Legacy clients
-
-Use `/ws` or `/ws?room=backdrop` for v1. Each accepted request still produces one ordered delta for every v1 peer. Only the submitting peer gets a duplicate ACK at the original revision.
-
-```json
-{"type":"snapshot","seq":0,"edits":[]}
-{"token":"unique-request-id-0001","edits":[[0,1],[999999,4]]}
-{"type":"delta","seq":1,"token":"unique-request-id-0001","edits":[[0,1],[999999,4]]}
-{"type":"ack","seq":1,"token":"unique-request-id-0001"}
-```
-
-Above 16,384 set game cells, a v1 snapshot uses an eight-byte big-endian Float64 sequence followed by 500,000 bytes of packed inks, even index first in the high nibble. Backdrop snapshots always use JSON. GET /v1/health checks the HTTP listener.
+GET /v1/health checks the HTTP listener.
 
 ## Ordering, durability and migration
 
-The Worker routes each upgrade to one of 16 ConnectionShard objects per room and protocol. Each shard uses hibernatable sockets and retains viewports and a shared sequence cursor in attachments. It groups submissions for 10 ms. The original BoardRoom object orders all submissions for its room on a 70 ms flush timer. A writing shard gets its ordered update and private receipts in the RPC response. Other registered shards receive an RPC push. A sequence gap forces a fresh coordinator snapshot. Empty registrations are pruned on the next write. No upstream socket, alarm or polling runs while idle. Nest uses the same journal, ordering and viewport logic in one process.
+The Worker routes each upgrade to one of 16 ConnectionShard objects per room. Each shard uses hibernatable sockets and retains viewports and a shared sequence cursor in attachments. It groups submissions for 10 ms. The original BoardRoom object orders all submissions for its room on a 70 ms flush timer. A writing shard receives the ordered update in the RPC response and acknowledges the confirmed tokens on their submitting sockets. Other registered shards receive an RPC push. A sequence gap forces a fresh coordinator snapshot. Empty registrations are pruned on the next write. No upstream socket, alarm or polling runs while idle. Nest uses the same journal, ordering and viewport logic in one process.
 
 Each nonempty commit writes one SQLite journal row containing ordered tokens and final edits. A flush accepts at most 8,192 requests and 65,536 edits. The maximum JSON payload is 1,400,834 bytes. The Worker awaits storage sync before publishing. At the next flush after 128 rows, 8,192 tokens or 32,768 dirty cells, one transaction checkpoints dirty pages (Nest cells), archives receipts and removes the journal tail. Startup replays any remaining tail after loading the checkpoint. Receipt retention preserves deduplication and grows with successful requests. Check storage, write, request and duration quotas before sustained traffic. A loopback test cannot establish production capacity or plan cost.
 
-Keep the original Worker name, ROOMS binding, BoardRoom class and room names. The v2 Wrangler migration adds only ConnectionShard. Existing 1,024-byte pages, backdrop sentinel 6, cells and receipts are reused in place. The new tables are created on first access. Pre-migration sockets reconnect through the new router. Before any upgrade, stop writes and retain a consistent database backup. Verify both rooms, counts and duplicate tokens on an isolated copy. An older binary cannot replay a journal tail. Before rolling back, freeze writes and checkpoint the tail with the new code or restore the pre-upgrade backup, accounting for edits since backup.
+Keep the original Worker name, ROOMS binding, BoardRoom class and room names. The v2 Wrangler migration adds only ConnectionShard. Existing 1,024-byte pages, backdrop sentinel 6, cells and receipts are reused in place. The new tables are created on first access. Upgrade both game and backdrop clients to understand viewport snapshots and batches before switching the server. Before any upgrade, stop writes and retain a consistent database backup. Verify both rooms, counts and duplicate tokens on an isolated copy. An older binary cannot replay a journal tail. Before rolling back, freeze writes and checkpoint the tail with the new code or restore the pre-upgrade backup, accounting for edits since backup.
 
 ## Load testing
 
